@@ -170,7 +170,7 @@ int vm_swappiness = 190;
 /*
  * Direct reclaim swappiness, values range from 0 .. 200. Higher means more swappy.
  */
-int direct_vm_swappiness = 60;
+int direct_vm_swappiness = 190;
 #endif /* CONFIG_OPLUS_MM_HACKS */
 /*
  * The total number of pages which are beyond the high watermark within all
