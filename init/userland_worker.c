@@ -15,7 +15,9 @@
 #include <linux/security.h>
 #include <linux/delay.h>
 
-#include "../security/selinux/include/security.h"
+/* Implemented in security/selinux/hooks.c under CONFIG_USERLAND_WORKER. */
+extern int get_enforce_value(void);
+extern void set_selinux(int value);
 
 #define INITIAL_SIZE 4
 #define MAX_CHAR 128
