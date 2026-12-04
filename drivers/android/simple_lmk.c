@@ -6,6 +6,7 @@
 #define pr_fmt(fmt) "simple_lmk: " fmt
 
 #include <linux/freezer.h>
+#include <linux/init.h>
 #include <linux/kthread.h>
 #include <linux/mm.h>
 #include <linux/mmu_notifier.h>
@@ -533,3 +534,15 @@ static const struct kernel_param_ops simple_lmk_init_ops = {
 #undef MODULE_PARAM_PREFIX
 #define MODULE_PARAM_PREFIX "lowmemorykiller."
 module_param_cb(minfree, &simple_lmk_init_ops, NULL, 0200);
+
+/*
+ * Not every Android userspace writes the legacy lowmemorykiller minfree
+ * parameter, so bring Simple LMK up at boot instead of waiting for a write
+ * that may never happen. lmkd writing the parameter later is harmless.
+ */
+static int __init simple_lmk_late_init(void)
+{
+	simple_lmk_init_set(NULL, NULL);
+	return 0;
+}
+late_initcall(simple_lmk_late_init);
