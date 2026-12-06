@@ -1,0 +1,172 @@
+name: Build begonia Image
+
+on:
+  push:
+    branches: [main, ksu]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libssl-dev libelf-dev libncurses-dev \
+            clang lld llvm gcc-aarch64-linux-gnu \
+            python3 rsync zip jq curl
+          clang --version
+          aarch64-linux-gnu-gcc --version | head -n1
+
+      - name: Configure kernel
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)" ARCH=arm64 O=out \
+            LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- \
+            HOSTCC=gcc HOSTCXX=g++ \
+            CRYPTO_CFLAGS= CRYPTO_LIBS=-lcrypto \
+            begonia_user_defconfig
+          echo "=== resolved RAM config ==="
+          grep -E '^(# )?CONFIG_(VBSWAP|USERLAND_WORKER|ZSWAP|ZSWAP_DEF_COMP|ZSTD_COMPRESS|ZSTD_DECOMPRESS|ZRAM|STATIC_USERMODEHELPER)(=| is not set)' out/.config || true
+          grep -q '^CONFIG_VBSWAP=y$' out/.config
+          grep -q '^CONFIG_USERLAND_WORKER=y$' out/.config
+          grep -q '^CONFIG_ZSWAP=y$' out/.config
+          grep -q '^CONFIG_ZSWAP_DEF_COMP="zstd"$' out/.config
+          grep -q '^CONFIG_ZSTD_COMPRESS=y$' out/.config
+          grep -q '^CONFIG_ZSTD_DECOMPRESS=y$' out/.config
+          grep -q '^# CONFIG_ZRAM is not set$' out/.config
+          grep -q '^# CONFIG_STATIC_USERMODEHELPER is not set$' out/.config
+
+      - name: Build Image
+        run: |
+          set -euo pipefail
+          # KernelSU includes objsec.h -> flask.h; generate the SELinux
+          # headers first so a parallel build cannot race genheaders.
+          make -j"$(nproc)" ARCH=arm64 O=out \
+            LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- \
+            HOSTCC=gcc HOSTCXX=g++ \
+            CRYPTO_CFLAGS= CRYPTO_LIBS=-lcrypto \
+            security/selinux/
+          make -j"$(nproc)" ARCH=arm64 O=out \
+            LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- \
+            HOSTCC=gcc HOSTCXX=g++ \
+            CRYPTO_CFLAGS= CRYPTO_LIBS=-lcrypto \
+            Image 2>&1 | tee build.log
+          test -s out/arch/arm64/boot/Image
+          ls -lh out/arch/arm64/boot/Image
+
+      - name: Package AnyKernel3 zip
+        run: |
+          set -euo pipefail
+          test -s out/arch/arm64/boot/Image
+
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git anykernel3
+          rm -rf anykernel3/.git anykernel3/.github
+          cp out/arch/arm64/boot/Image anykernel3/Image
+
+          cat > anykernel3/anykernel.sh <<'EOF'
+          ### AnyKernel3 Ramdisk Mod Script
+          ## osm0sis @ xda-developers
+
+          ### AnyKernel setup
+          properties() { '
+          kernel.string=Suzaku Kernel for Redmi Note 8 Pro (begonia)
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=0
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=begonia
+          supported.versions=
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; } # end properties
+
+          ### AnyKernel install
+          boot_attributes() {
+          set_perm_recursive 0 0 755 644 $RAMDISK/*;
+          set_perm_recursive 0 0 750 750 $RAMDISK/init* $RAMDISK/sbin;
+          } # end attributes
+
+          BLOCK=boot;
+          IS_SLOT_DEVICE=0;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+
+          . tools/ak3-core.sh;
+
+          dump_boot;
+
+          if [ -f init.rc ]; then
+            append_file init.rc "write /proc/sys/vm/swappiness 190" swappiness.patch;
+          fi;
+
+          write_boot;
+          EOF
+
+          cat > anykernel3/patch/swappiness.patch <<'EOF'
+          on boot
+              write /proc/sys/vm/swappiness 190
+              write /proc/sys/vm/direct_swappiness 190
+          EOF
+
+          SHORT_SHA="${GITHUB_SHA::8}"
+          ZIP="Suzaku-begonia-${SHORT_SHA}.zip"
+          cd anykernel3
+          zip -r9 "../${ZIP}" . -x '*.git*'
+          cd ..
+          test -s "$ZIP"
+          ls -lh "$ZIP"
+
+      - name: Upload to Gofile
+        id: gofile
+        run: |
+          set -euo pipefail
+          ZIP=$(ls Suzaku-begonia-*.zip | head -n1)
+          test -s "$ZIP"
+
+          RESP=$(curl -sS --retry 3 --retry-delay 5 --max-time 300 \
+            -F "file=@${ZIP}" https://upload.gofile.io/uploadfile)
+          echo "$RESP" > gofile-response.json
+
+          LINK=$(echo "$RESP" | jq -r '.data.downloadPage // empty')
+          test -n "$LINK"
+          rm -f gofile-response.json
+          echo "GOFILE_LINK=$LINK" >> "$GITHUB_ENV"
+          echo "$LINK" > gofile-link.txt
+
+          {
+            echo "### Flashable AnyKernel3 zip"
+            echo ""
+            echo "- File: \`${ZIP}\`"
+            echo "- Download: ${LINK}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: begonia-anykernel-${{ github.sha }}
+          path: |
+            Suzaku-begonia-*.zip
+            out/arch/arm64/boot/Image
+            out/.config
+            build.log
+            gofile-link.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Show download link
+        run: |
+          echo "Gofile: ${GOFILE_LINK}"
