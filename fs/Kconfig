@@ -60,6 +60,8 @@ config FS_DAX_PMD
 
 endif # BLOCK
 
+source "fs/nomount/Kconfig"
+
 # Posix ACL utility routines
 #
 # Note: Posix ACLs can be implemented without these helpers.  Never use
@@ -314,6 +316,5 @@ endif # NETWORK_FILESYSTEMS
 source "fs/nls/Kconfig"
 source "fs/dlm/Kconfig"
 source "fs/unicode/Kconfig"
-source "fs/nomount/Kconfig"
 
 endmenu
