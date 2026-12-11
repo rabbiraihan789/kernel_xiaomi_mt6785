@@ -1,0 +1,141 @@
+name: Build SuzakuKernel (begonia)
+
+on:
+  push:
+    branches:
+      - shuzaku-ksu-fix
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld llvm bc bison flex cpio zip curl jq \
+            libssl-dev libelf-dev python3 \
+            binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi
+          clang --version
+
+      - name: Configure and build kernel
+        run: |
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export KBUILD_BUILD_USER=RabbiRaihan
+          export KBUILD_BUILD_HOST=begonia
+
+          MAKE_ARGS=(
+            O=out
+            ARCH=arm64
+            CC=clang
+            LD=ld.lld
+            LLVM=1
+            LLVM_IAS=1
+            AS=llvm-as
+            AR=llvm-ar
+            NM=llvm-nm
+            OBJCOPY=llvm-objcopy
+            OBJDUMP=llvm-objdump
+            STRIP=llvm-strip
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+            HOSTCFLAGS="-fuse-ld=lld -Wno-unused-command-line-argument"
+          )
+
+          make -j"$(nproc)" "${MAKE_ARGS[@]}" begonia_user_defconfig
+          make -j"$(nproc)" "${MAKE_ARGS[@]}" Image.gz dtbs
+
+          ls -lh out/arch/arm64/boot/Image.gz
+          ls -lh out/arch/arm64/boot/dts/mediatek/mt6785.dtb || true
+
+      - name: Package AnyKernel3 for begonia
+        id: pack
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+          rm -rf AnyKernel3/.git AnyKernel3/README.md AnyKernel3/modules AnyKernel3/patch AnyKernel3/ramdisk
+
+          cp -f out/arch/arm64/boot/Image.gz AnyKernel3/Image.gz
+          if [ -f out/arch/arm64/boot/dts/mediatek/mt6785.dtb ]; then
+            cp -f out/arch/arm64/boot/dts/mediatek/mt6785.dtb AnyKernel3/dtb
+          fi
+
+          cat << 'EOF' > AnyKernel3/anykernel.sh
+          ### AnyKernel3 Ramdisk Mod Script
+          ## osm0sis @ xda-developers
+
+          ### AnyKernel setup
+          properties() { '
+          kernel.string=SuzakuKernel-V2-KSU for Redmi Note 8 Pro (begonia)
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=1
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=begonia
+          device.name2=begoniain
+          supported.versions=
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; }
+
+          ### AnyKernel install
+          block=/dev/block/by-name/boot;
+          is_slot_device=0;
+          ramdisk_compression=auto;
+          patch_vbmeta_flag=auto;
+
+          . tools/ak3-core.sh;
+
+          split_boot;
+          flash_boot;
+          EOF
+          sed -i 's/^          //' AnyKernel3/anykernel.sh
+
+          BUILD_DATE=$(date -u +%Y%m%d-%H%M)
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          ZIP_NAME="SuzakuKernel-V2-KSU-begonia-${BUILD_DATE}-${SHORT_SHA}.zip"
+
+          (cd AnyKernel3 && zip -r9 "../${ZIP_NAME}" .)
+          ls -lh "${ZIP_NAME}"
+          echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload AnyKernel3 zip to GoFile (anonymous public)
+        id: gofile
+        run: |
+          ZIP_NAME="${{ steps.pack.outputs.zip_name }}"
+          RESP=$(curl -fsSL -F "file=@${ZIP_NAME}" https://upload.gofile.io/uploadfile || true)
+          STATUS=$(echo "$RESP" | jq -r ".status // empty")
+
+          if [ "$STATUS" != "ok" ]; then
+            SERVER=$(curl -fsSL https://api.gofile.io/servers | jq -r ".data.servers[0].name")
+            RESP=$(curl -fsSL -F "file=@${ZIP_NAME}" "https://${SERVER}.gofile.io/contents/uploadfile")
+            STATUS=$(echo "$RESP" | jq -r ".status // empty")
+          fi
+
+          if [ "$STATUS" != "ok" ]; then
+            echo "GoFile upload failed: $RESP"
+            exit 1
+          fi
+
+          LINK=$(echo "$RESP" | jq -r ".data.downloadPage")
+          echo "GOFILE_DOWNLOAD_URL=${LINK}"
+          echo "url=${LINK}" >> "$GITHUB_OUTPUT"
+          {
+            echo "### SuzakuKernel-V2-KSU (begonia)"
+            echo "- **Zip:** \`${ZIP_NAME}\`"
+            echo "- **GoFile Download:** ${LINK}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload GitHub Actions artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pack.outputs.zip_name }}
+          path: ${{ steps.pack.outputs.zip_name }}
+          retention-days: 7
