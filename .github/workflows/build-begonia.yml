@@ -1,9 +1,9 @@
-name: Build SuzakuKernel (begonia)
+name: Build SuzakuKernel (begonia - Clang 23)
 
 on:
   push:
     branches:
-      - shuzaku-ksu-fix
+      - shuzaku-ksu-clang23
   workflow_dispatch:
 
 jobs:
@@ -19,10 +19,19 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang lld llvm bc bison flex cpio zip curl jq \
+            bc bison flex cpio zip curl jq \
             libssl-dev libelf-dev python3 \
             binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi
-          clang --version
+
+      - name: Download ZyC Clang 23 toolchain
+        run: |
+          mkdir -p "$HOME/clang"
+          curl -fsSL -o /tmp/clang.tar.gz \
+            https://github.com/ZyCromerZ/Clang/releases/download/23.0.0git-20260130-release/Clang-23.0.0git-20260130.tar.gz
+          tar -xzf /tmp/clang.tar.gz -C "$HOME/clang"
+          rm -f /tmp/clang.tar.gz
+          echo "$HOME/clang/bin" >> "$GITHUB_PATH"
+          "$HOME/clang/bin/clang" --version
 
       - name: Configure and build kernel
         run: |
@@ -72,7 +81,7 @@ jobs:
 
           ### AnyKernel setup
           properties() { '
-          kernel.string=SuzakuKernel-V2-KSU for Redmi Note 8 Pro (begonia)
+          kernel.string=SuzakuKernel-V2-KSU-Clang23 for Redmi Note 8 Pro (begonia)
           do.devicecheck=1
           do.modules=0
           do.systemless=1
@@ -100,7 +109,7 @@ jobs:
 
           BUILD_DATE=$(date -u +%Y%m%d-%H%M)
           SHORT_SHA=$(git rev-parse --short HEAD)
-          ZIP_NAME="SuzakuKernel-V2-KSU-begonia-${BUILD_DATE}-${SHORT_SHA}.zip"
+          ZIP_NAME="SuzakuKernel-V2-KSU-Clang23-begonia-${BUILD_DATE}-${SHORT_SHA}.zip"
 
           (cd AnyKernel3 && zip -r9 "../${ZIP_NAME}" .)
           ls -lh "${ZIP_NAME}"
@@ -128,8 +137,8 @@ jobs:
           echo "GOFILE_DOWNLOAD_URL=${LINK}"
           echo "url=${LINK}" >> "$GITHUB_OUTPUT"
           {
-            echo "### SuzakuKernel-V2-KSU (begonia)"
-            echo "- **Zip:** \`${ZIP_NAME}\`"
+            echo "### SuzakuKernel-V2-KSU-Clang23 (begonia)"
+            echo "- **Zip:** `${ZIP_NAME}`"
             echo "- **GoFile Download:** ${LINK}"
           } >> "$GITHUB_STEP_SUMMARY"
 
