@@ -239,9 +239,6 @@ static long seninf_ioctl(struct file *pfile,
 	struct SENINF *pseninf = &gseninf;
 #endif
 
-#ifdef CONFIG_MTK_CAM_SECURITY_SUPPORT
-	struct command_params c_params = {0};
-#endif
 
 	if (_IOC_DIR(cmd) != _IOC_NONE) {
 		pbuff = kmalloc(_IOC_SIZE(cmd), GFP_KERNEL);
@@ -310,9 +307,7 @@ static long seninf_ioctl(struct file *pfile,
 #endif
 #ifdef CONFIG_MTK_CAM_SECURITY_SUPPORT
 	case KDSENINFIOC_X_SECURE_DUMP:
-		if (imgsensor_ca_invoke_command(
-			IMGSENSOR_TEE_CMD_DUMP_REG, c_params, &ret) != 0)
-			ret = ERROR_TEE_CA_TA_FAIL;
+		ret = ERROR_TEE_CA_TA_FAIL;
 		break;
 #endif
 
