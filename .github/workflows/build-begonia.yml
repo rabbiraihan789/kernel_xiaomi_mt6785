@@ -1,4 +1,4 @@
-name: Build SuzakuKernel (begonia - Clang 23)
+name: Build SuzakuKernel-V2 (begonia)
 
 on:
   push:
@@ -75,13 +75,23 @@ jobs:
             cp -f out/arch/arm64/boot/dts/mediatek/mt6785.dtb AnyKernel3/dtb
           fi
 
-          cat << 'EOF' > AnyKernel3/anykernel.sh
+          if grep -q "^CONFIG_KSU=y" out/.config; then
+            KERNEL_NAME="SuzakuKernel-V2-KSU"
+          else
+            KERNEL_NAME="SuzakuKernel-V2"
+          fi
+
+          BUILD_DATE_FILE=$(date -u +%Y%m%d-%H%M)
+          BUILD_DATE_DISPLAY=$(date -u "+%Y-%m-%d %H:%M UTC")
+          ZIP_NAME="${KERNEL_NAME}-begonia-${BUILD_DATE_FILE}.zip"
+
+          cat << EOF > AnyKernel3/anykernel.sh
           ### AnyKernel3 Ramdisk Mod Script
           ## osm0sis @ xda-developers
 
           ### AnyKernel setup
           properties() { '
-          kernel.string=SuzakuKernel-V2-KSU-GPU850-Clang23 for Redmi Note 8 Pro (begonia)
+          kernel.string=${KERNEL_NAME} for Redmi Note 8 Pro (begonia) | Build: ${BUILD_DATE_DISPLAY}
           do.devicecheck=1
           do.modules=0
           do.systemless=1
@@ -106,19 +116,20 @@ jobs:
           flash_boot;
           EOF
           sed -i 's/^          //' AnyKernel3/anykernel.sh
-
-          BUILD_DATE=$(date -u +%Y%m%d-%H%M)
-          SHORT_SHA=$(git rev-parse --short HEAD)
-          ZIP_NAME="SuzakuKernel-V2-KSU-GPU850-Clang23-begonia-${BUILD_DATE}-${SHORT_SHA}.zip"
+          grep "kernel.string=" AnyKernel3/anykernel.sh
 
           (cd AnyKernel3 && zip -r9 "../${ZIP_NAME}" .)
           ls -lh "${ZIP_NAME}"
           echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
+          echo "kernel_name=${KERNEL_NAME}" >> "$GITHUB_OUTPUT"
+          echo "build_date=${BUILD_DATE_DISPLAY}" >> "$GITHUB_OUTPUT"
 
       - name: Upload AnyKernel3 zip to GoFile (anonymous public)
         id: gofile
         run: |
           ZIP_NAME="${{ steps.pack.outputs.zip_name }}"
+          KERNEL_NAME="${{ steps.pack.outputs.kernel_name }}"
+          BUILD_DATE="${{ steps.pack.outputs.build_date }}"
           RESP=$(curl -fsSL -F "file=@${ZIP_NAME}" https://upload.gofile.io/uploadfile || true)
           STATUS=$(echo "$RESP" | jq -r ".status // empty")
 
@@ -137,8 +148,9 @@ jobs:
           echo "GOFILE_DOWNLOAD_URL=${LINK}"
           echo "url=${LINK}" >> "$GITHUB_OUTPUT"
           {
-            echo "### SuzakuKernel-V2-KSU-Clang23 (begonia)"
-            echo "- **Zip:** \`${ZIP_NAME}\`"
+            echo "### ${KERNEL_NAME} (begonia)"
+            echo "- **Build Date:** ${BUILD_DATE}"
+            echo "- **Zip:** ${ZIP_NAME}"
             echo "- **GoFile Download:** ${LINK}"
           } >> "$GITHUB_STEP_SUMMARY"
 
