@@ -9,6 +9,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 150
     steps:
       - name: Checkout kernel source
         uses: actions/checkout@v4
@@ -130,14 +131,24 @@ jobs:
           ZIP_NAME="${{ steps.pack.outputs.zip_name }}"
           KERNEL_NAME="${{ steps.pack.outputs.kernel_name }}"
           BUILD_DATE="${{ steps.pack.outputs.build_date }}"
-          RESP=$(curl -fsSL -F "file=@${ZIP_NAME}" https://upload.gofile.io/uploadfile || true)
-          STATUS=$(echo "$RESP" | jq -r ".status // empty")
+          RESP=""
+          STATUS=""
+          for attempt in 1 2 3; do
+            RESP=$(curl -fsSL -F "file=@${ZIP_NAME}" https://upload.gofile.io/uploadfile || true)
+            STATUS=$(printf '%s' "$RESP" | jq -r ".status // empty")
 
-          if [ "$STATUS" != "ok" ]; then
-            SERVER=$(curl -fsSL https://api.gofile.io/servers | jq -r ".data.servers[0].name")
-            RESP=$(curl -fsSL -F "file=@${ZIP_NAME}" "https://${SERVER}.gofile.io/contents/uploadfile")
-            STATUS=$(echo "$RESP" | jq -r ".status // empty")
-          fi
+            if [ "$STATUS" != "ok" ]; then
+              SERVER=$(curl -fsSL https://api.gofile.io/servers | jq -r ".data.servers[0].name" 2>/dev/null || true)
+              if [ -n "$SERVER" ] && [ "$SERVER" != "null" ]; then
+                RESP=$(curl -fsSL -F "file=@${ZIP_NAME}" "https://${SERVER}.gofile.io/contents/uploadfile" || true)
+                STATUS=$(printf '%s' "$RESP" | jq -r ".status // empty")
+              fi
+            fi
+
+            [ "$STATUS" = "ok" ] && break
+            echo "GoFile upload attempt ${attempt} failed, retrying in 15s..."
+            sleep 15
+          done
 
           if [ "$STATUS" != "ok" ]; then
             echo "GoFile upload failed: $RESP"
