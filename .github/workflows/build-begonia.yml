@@ -1,0 +1,190 @@
+name: Build SuzakuKernel-V2 (begonia)
+
+on:
+  push:
+    branches:
+      - Suzaku-bka-nonksu
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  statuses: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex cpio zip curl jq \
+            libssl-dev libelf-dev python3 \
+            binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi
+
+      - name: Download ZyC Clang 23 toolchain
+        run: |
+          mkdir -p "$HOME/clang"
+          curl -fsSL -o /tmp/clang.tar.gz \
+            https://github.com/ZyCromerZ/Clang/releases/download/23.0.0git-20260130-release/Clang-23.0.0git-20260130.tar.gz
+          tar -xzf /tmp/clang.tar.gz -C "$HOME/clang"
+          rm -f /tmp/clang.tar.gz
+          echo "$HOME/clang/bin" >> "$GITHUB_PATH"
+          "$HOME/clang/bin/clang" --version
+
+      - name: Configure and build kernel
+        run: |
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export KBUILD_BUILD_USER=RabbiRaihan
+          export KBUILD_BUILD_HOST=begonia
+
+          MAKE_ARGS=(
+            O=out
+            ARCH=arm64
+            CC=clang
+            LD=ld.lld
+            LLVM=1
+            LLVM_IAS=1
+            AS=llvm-as
+            AR=llvm-ar
+            NM=llvm-nm
+            OBJCOPY=llvm-objcopy
+            OBJDUMP=llvm-objdump
+            STRIP=llvm-strip
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+            HOSTCFLAGS="-fuse-ld=lld -Wno-unused-command-line-argument"
+          )
+
+          make -j"$(nproc)" "${MAKE_ARGS[@]}" begonia_user_defconfig
+          make -j"$(nproc)" "${MAKE_ARGS[@]}" Image.gz dtbs
+
+          ls -lh out/arch/arm64/boot/Image.gz
+          ls -lh out/arch/arm64/boot/dts/mediatek/mt6785.dtb || true
+
+      - name: Package AnyKernel3 for begonia
+        id: pack
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+          rm -rf AnyKernel3/.git AnyKernel3/README.md AnyKernel3/modules AnyKernel3/patch AnyKernel3/ramdisk
+
+          cp -f out/arch/arm64/boot/Image.gz AnyKernel3/Image.gz
+          if [ -f out/arch/arm64/boot/dts/mediatek/mt6785.dtb ]; then
+            cp -f out/arch/arm64/boot/dts/mediatek/mt6785.dtb AnyKernel3/dtb
+          fi
+
+          if grep -q "^CONFIG_KSU=y" out/.config; then
+            KERNEL_NAME="SuzakuKernel-V2-KSU"
+          else
+            KERNEL_NAME="SuzakuKernel-V2"
+          fi
+
+          BUILD_DATE_FILE=$(date -u +%Y%m%d-%H%M)
+          BUILD_DATE_DISPLAY=$(date -u "+%Y-%m-%d %H:%M UTC")
+          ZIP_NAME="${KERNEL_NAME}-begonia-${BUILD_DATE_FILE}.zip"
+
+          cat << EOF > AnyKernel3/anykernel.sh
+          ### AnyKernel3 Ramdisk Mod Script
+          ## osm0sis @ xda-developers
+
+          ### AnyKernel setup
+          properties() { '
+          kernel.string=${KERNEL_NAME} for Redmi Note 8 Pro (begonia) | Build: ${BUILD_DATE_DISPLAY}
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=1
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=begonia
+          device.name2=begoniain
+          supported.versions=
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; }
+
+          ### AnyKernel install
+          BLOCK=boot;
+          IS_SLOT_DEVICE=0;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+
+          . tools/ak3-core.sh;
+
+          split_boot;
+          flash_boot;
+          EOF
+          sed -i 's/^          //' AnyKernel3/anykernel.sh
+          grep "kernel.string=" AnyKernel3/anykernel.sh
+
+          (cd AnyKernel3 && zip -r9 "../${ZIP_NAME}" .)
+          ls -lh "${ZIP_NAME}"
+          echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
+          echo "kernel_name=${KERNEL_NAME}" >> "$GITHUB_OUTPUT"
+          echo "build_date=${BUILD_DATE_DISPLAY}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload AnyKernel3 zip to GoFile (anonymous public)
+        id: gofile
+        run: |
+          ZIP_NAME="${{ steps.pack.outputs.zip_name }}"
+          KERNEL_NAME="${{ steps.pack.outputs.kernel_name }}"
+          BUILD_DATE="${{ steps.pack.outputs.build_date }}"
+          RESP=""
+          STATUS=""
+          for attempt in 1 2 3; do
+            RESP=$(curl -fsSL -F "file=@${ZIP_NAME}" https://upload.gofile.io/uploadfile || true)
+            STATUS=$(printf '%s' "$RESP" | jq -r ".status // empty")
+
+            if [ "$STATUS" != "ok" ]; then
+              SERVER=$(curl -fsSL https://api.gofile.io/servers | jq -r ".data.servers[0].name" 2>/dev/null || true)
+              if [ -n "$SERVER" ] && [ "$SERVER" != "null" ]; then
+                RESP=$(curl -fsSL -F "file=@${ZIP_NAME}" "https://${SERVER}.gofile.io/contents/uploadfile" || true)
+                STATUS=$(printf '%s' "$RESP" | jq -r ".status // empty")
+              fi
+            fi
+
+            [ "$STATUS" = "ok" ] && break
+            echo "GoFile upload attempt ${attempt} failed, retrying in 15s..."
+            sleep 15
+          done
+
+          if [ "$STATUS" != "ok" ]; then
+            echo "GoFile upload failed: $RESP"
+            exit 1
+          fi
+
+          LINK=$(echo "$RESP" | jq -r ".data.downloadPage")
+          echo "GOFILE_DOWNLOAD_URL=${LINK}"
+          echo "url=${LINK}" >> "$GITHUB_OUTPUT"
+          {
+            echo "### ${KERNEL_NAME} (begonia)"
+            echo "- **Build Date:** ${BUILD_DATE}"
+            echo "- **Zip:** ${ZIP_NAME}"
+            echo "- **GoFile Download:** ${LINK}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Record the GoFile link on the commit status
+        if: steps.gofile.outputs.url != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LINK: ${{ steps.gofile.outputs.url }}
+          KERNEL_NAME: ${{ steps.pack.outputs.kernel_name }}
+        run: |
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
+            -f state=success \
+            -f context="gofile/${KERNEL_NAME}" \
+            -f description="${LINK}" \
+            -f target_url="${LINK}"
+
+      - name: Upload GitHub Actions artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pack.outputs.zip_name }}
+          path: ${{ steps.pack.outputs.zip_name }}
+          retention-days: 7
