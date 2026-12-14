@@ -6,6 +6,10 @@ on:
       - shuzaku-ksu-gpu-oc-850
   workflow_dispatch:
 
+permissions:
+  contents: read
+  statuses: write
+
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -164,6 +168,19 @@ jobs:
             echo "- **Zip:** ${ZIP_NAME}"
             echo "- **GoFile Download:** ${LINK}"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Record the GoFile link on the commit status
+        if: steps.gofile.outputs.url != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LINK: ${{ steps.gofile.outputs.url }}
+          KERNEL_NAME: ${{ steps.pack.outputs.kernel_name }}
+        run: |
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
+            -f state=success \
+            -f context="gofile/${KERNEL_NAME}" \
+            -f description="${LINK}" \
+            -f target_url="${LINK}"
 
       - name: Upload GitHub Actions artifact
         uses: actions/upload-artifact@v4
