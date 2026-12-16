@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - shuzaku-ksu-gpu-oc-850
+      - fix-vpud-legacy-compat
   workflow_dispatch:
 
 permissions:
