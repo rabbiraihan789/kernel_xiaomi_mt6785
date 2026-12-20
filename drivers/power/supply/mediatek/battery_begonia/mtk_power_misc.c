@@ -569,8 +569,7 @@ static void low_vbat_limit_work_fn(struct work_struct *work)
 	}
 
 	update_userlimit_cpu_freq(CPU_KIR_LOW_BAT, LOW_VBAT_CLUSTER_NUM, limit);
-	bm_err("low_vbat_throttle: level=%d ltl_max=%d big_max=%d
-",
+	bm_err("low_vbat_throttle: level=%d ltl_max=%d big_max=%d\n",
 		level, limit[0].max, limit[1].max);
 }
 
