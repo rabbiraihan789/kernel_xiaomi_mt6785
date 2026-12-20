@@ -23,6 +23,8 @@
 #include <linux/alarmtimer.h>
 
 #include <mt-plat/charger_type.h>
+#include <linux/workqueue.h>
+#include <mt-plat/cpu_ctrl.h>
 #include <mt-plat/mtk_battery.h>
 #include <mach/mtk_battery_property.h>
 #else
@@ -512,6 +514,145 @@ static int power_misc_routine_thread(void *arg)
 	return 0;
 }
 
+
+#ifndef _DEA_MODIFY_
+/*
+ * Dynamic voltage-triggered CPU ceiling with hysteresis.
+ * Healthy cells stay well above 3.55V during normal discharging, so they
+ * never hit these limits. Degraded cells that sag under load get stepped
+ * down before VBAT dips into SoC brownout, then recover once voltage rises.
+ */
+#define LOW_VBAT_SOFT_MV		3550
+#define LOW_VBAT_SOFT_RELEASE_MV	3650
+#define LOW_VBAT_HARD_MV		3450
+#define LOW_VBAT_HARD_RELEASE_MV	3550
+#define LOW_VBAT_MIN_VALID_MV		2500
+#define LOW_VBAT_MAX_VALID_MV		5000
+#define LOW_VBAT_SOFT_BIG_MAX_KHZ	1650000
+#define LOW_VBAT_HARD_BIG_MAX_KHZ	1200000
+#define LOW_VBAT_HARD_LTL_MAX_KHZ	1500000
+#define LOW_VBAT_CLUSTER_NUM		2
+#define LOW_VBAT_DEBOUNCE_SAMPLES	2
+
+static int low_vbat_level;
+static int low_vbat_pending_level;
+static int low_vbat_debounce_cnt;
+static DEFINE_SPINLOCK(low_vbat_lock);
+static void low_vbat_limit_work_fn(struct work_struct *work);
+static DECLARE_WORK(low_vbat_limit_work, low_vbat_limit_work_fn);
+
+static void low_vbat_limit_work_fn(struct work_struct *work)
+{
+	struct ppm_limit_data limit[LOW_VBAT_CLUSTER_NUM];
+	unsigned long flags;
+	int level;
+
+	spin_lock_irqsave(&low_vbat_lock, flags);
+	level = low_vbat_level;
+	spin_unlock_irqrestore(&low_vbat_lock, flags);
+
+	if (level == 2) {
+		limit[0].min = -1;
+		limit[0].max = LOW_VBAT_HARD_LTL_MAX_KHZ;
+		limit[1].min = -1;
+		limit[1].max = LOW_VBAT_HARD_BIG_MAX_KHZ;
+	} else if (level == 1) {
+		limit[0].min = -1;
+		limit[0].max = -1;
+		limit[1].min = -1;
+		limit[1].max = LOW_VBAT_SOFT_BIG_MAX_KHZ;
+	} else {
+		limit[0].min = -1;
+		limit[0].max = -1;
+		limit[1].min = -1;
+		limit[1].max = -1;
+	}
+
+	update_userlimit_cpu_freq(CPU_KIR_LOW_BAT, LOW_VBAT_CLUSTER_NUM, limit);
+	bm_err("low_vbat_throttle: level=%d ltl_max=%d big_max=%d
+",
+		level, limit[0].max, limit[1].max);
+}
+
+static void low_vbat_update_throttle(struct power_supply *psy)
+{
+	union power_supply_propval val;
+	unsigned long flags;
+	int vbat_mv, status;
+	int cur, target;
+	bool need_work = false;
+
+	if (psy->desc->get_property(psy, POWER_SUPPLY_PROP_VOLTAGE_NOW, &val))
+		return;
+
+	vbat_mv = val.intval;
+	if (vbat_mv > 10000)
+		vbat_mv /= 1000;
+	if (vbat_mv < LOW_VBAT_MIN_VALID_MV || vbat_mv > LOW_VBAT_MAX_VALID_MV)
+		return;
+
+	if (psy->desc->get_property(psy, POWER_SUPPLY_PROP_STATUS, &val))
+		return;
+	status = val.intval;
+
+	spin_lock_irqsave(&low_vbat_lock, flags);
+	cur = low_vbat_level;
+
+	if (status == POWER_SUPPLY_STATUS_CHARGING ||
+	    status == POWER_SUPPLY_STATUS_FULL) {
+		target = 0;
+	} else if (cur == 0) {
+		if (vbat_mv < LOW_VBAT_HARD_MV)
+			target = 2;
+		else if (vbat_mv < LOW_VBAT_SOFT_MV)
+			target = 1;
+		else
+			target = 0;
+	} else if (cur == 1) {
+		if (vbat_mv < LOW_VBAT_HARD_MV)
+			target = 2;
+		else if (vbat_mv >= LOW_VBAT_SOFT_RELEASE_MV)
+			target = 0;
+		else
+			target = 1;
+	} else {
+		if (vbat_mv >= LOW_VBAT_SOFT_RELEASE_MV)
+			target = 0;
+		else if (vbat_mv >= LOW_VBAT_HARD_RELEASE_MV)
+			target = 1;
+		else
+			target = 2;
+	}
+
+	if (target == cur) {
+		low_vbat_pending_level = cur;
+		low_vbat_debounce_cnt = 0;
+	} else if (target == 0 && (status == POWER_SUPPLY_STATUS_CHARGING ||
+				   status == POWER_SUPPLY_STATUS_FULL)) {
+		low_vbat_level = 0;
+		low_vbat_pending_level = 0;
+		low_vbat_debounce_cnt = 0;
+		need_work = true;
+	} else {
+		if (target == low_vbat_pending_level) {
+			low_vbat_debounce_cnt++;
+		} else {
+			low_vbat_pending_level = target;
+			low_vbat_debounce_cnt = 1;
+		}
+		if (low_vbat_debounce_cnt >= LOW_VBAT_DEBOUNCE_SAMPLES) {
+			low_vbat_level = target;
+			low_vbat_debounce_cnt = 0;
+			need_work = true;
+		}
+	}
+	spin_unlock_irqrestore(&low_vbat_lock, flags);
+
+	if (need_work)
+		schedule_work(&low_vbat_limit_work);
+}
+#endif
+
 int mtk_power_misc_psy_event(
 	struct notifier_block *nb, unsigned long event, void *v)
 {
@@ -533,6 +674,9 @@ int mtk_power_misc_psy_event(
 				wake_up_overheat(&sdc);
 			}
 		}
+#ifndef _DEA_MODIFY_
+		low_vbat_update_throttle(psy);
+#endif
 	}
 
 	return NOTIFY_DONE;
