@@ -338,8 +338,10 @@ priority order, before disksize is set:
 	echo "algo=zstd priority=1" > /sys/block/zram0/recomp_algorithm
 	cat /sys/block/zram0/recomp_algorithm
 
-The primary algorithm is still selected with comp_algorithm. Writing a
-new algorithm to an existing secondary priority replaces the old one.
+The primary algorithm is still selected with comp_algorithm. If the
+zstd compressor is available, zstd is configured at priority 1 by
+default. Writing a new algorithm to an existing secondary priority
+replaces the old one.
 Then re-compression can be triggered manually on an initialized device:
 
 	echo "type=idle algo=zstd threshold=2048" > /sys/block/zram0/recompress

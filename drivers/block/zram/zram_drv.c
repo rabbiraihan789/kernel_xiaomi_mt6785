@@ -44,6 +44,9 @@ static DEFINE_MUTEX(zram_index_mutex);
 static int zram_major;
 static struct zram *zram_devices;
 static const char *default_compressor = "lz4";
+#ifdef CONFIG_ZRAM_MULTI_COMP
+static const char *default_secondary_compressor = "zstd";
+#endif
 
 /* Module params (documentation at end) */
 static unsigned int num_devices = 1;
@@ -1003,7 +1006,11 @@ static ssize_t max_comp_streams_store(struct device *dev,
 static void comp_algorithm_set(struct zram *zram, u32 prio, const char *alg)
 {
 	/* Do not free statically defined compression algorithms */
-	if (zram->comp_algs[prio] != default_compressor)
+	if (zram->comp_algs[prio] != default_compressor
+#ifdef CONFIG_ZRAM_MULTI_COMP
+	    && zram->comp_algs[prio] != default_secondary_compressor
+#endif
+	   )
 		kfree(zram->comp_algs[prio]);
 
 	zram->comp_algs[prio] = alg;
@@ -2414,6 +2421,11 @@ static int zram_add(void)
 					BDI_CAP_STABLE_WRITES;
 
 	comp_algorithm_set(zram, ZRAM_PRIMARY_COMP, default_compressor);
+#ifdef CONFIG_ZRAM_MULTI_COMP
+	if (zcomp_available_algorithm(default_secondary_compressor))
+		comp_algorithm_set(zram, ZRAM_SECONDARY_COMP,
+				   default_secondary_compressor);
+#endif
 	disk_to_dev(zram->disk)->groups = zram_disk_attr_groups;
 	add_disk(zram->disk);
 
