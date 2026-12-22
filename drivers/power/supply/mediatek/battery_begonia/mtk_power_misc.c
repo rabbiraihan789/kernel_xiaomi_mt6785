@@ -378,19 +378,10 @@ static int shutdown_event_handler(struct shutdown_controller *sdd)
 
 		if (sdd->avgvbat < BAT_VOLTAGE_LOW_BOUND) {
 			/* avg vbat less than 3.4v */
+			sdd->lowbatteryshutdown = true;
 			polling++;
 
-			if (sdd->avgvbat >= BAT_VOLTAGE_EMERGENCY_SHUTDOWN) {
-				/*
-				 * 3.2v ~ 3.4v is usually IR drop under load on a
-				 * worn cell, not an empty one. Leave the shutdown
-				 * decision to the fg soc and uisoc conditions.
-				 */
-				sdd->lowbatteryshutdown = false;
-				bm_err("low vbat %d, waiting for gauge soc\n",
-					sdd->avgvbat);
-			} else if (down_to_low_bat == 0) {
-				sdd->lowbatteryshutdown = true;
+			if (down_to_low_bat == 0) {
 				if (IS_ENABLED(
 					LOW_TEMP_DISABLE_LOW_BAT_SHUTDOWN)) {
 					if (tmp >= LOW_TEMP_THRESHOLD) {
