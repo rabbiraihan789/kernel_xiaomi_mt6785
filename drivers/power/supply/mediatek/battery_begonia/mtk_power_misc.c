@@ -23,6 +23,7 @@
 #include <linux/alarmtimer.h>
 
 #include <mt-plat/charger_type.h>
+#include <linux/jiffies.h>
 #include <linux/workqueue.h>
 #include <mt-plat/cpu_ctrl.h>
 #include <mt-plat/mtk_battery.h>
@@ -523,20 +524,24 @@ static int power_misc_routine_thread(void *arg)
  * down before VBAT dips into SoC brownout, then recover once voltage rises.
  */
 #define LOW_VBAT_SOFT_MV		3550
-#define LOW_VBAT_SOFT_RELEASE_MV	3650
+#define LOW_VBAT_SOFT_RELEASE_MV	3750
 #define LOW_VBAT_HARD_MV		3450
-#define LOW_VBAT_HARD_RELEASE_MV	3550
+#define LOW_VBAT_HARD_RELEASE_MV	3650
 #define LOW_VBAT_MIN_VALID_MV		2500
 #define LOW_VBAT_MAX_VALID_MV		5000
 #define LOW_VBAT_SOFT_BIG_MAX_KHZ	1650000
 #define LOW_VBAT_HARD_BIG_MAX_KHZ	1200000
 #define LOW_VBAT_HARD_LTL_MAX_KHZ	1500000
 #define LOW_VBAT_CLUSTER_NUM		2
-#define LOW_VBAT_DEBOUNCE_SAMPLES	2
+#define LOW_VBAT_SOFT_DEBOUNCE		2
+#define LOW_VBAT_HARD_DEBOUNCE		1
+#define LOW_VBAT_RELEASE_SAMPLES	4
+#define LOW_VBAT_RELEASE_HOLD_MS	60000
 
 static int low_vbat_level;
 static int low_vbat_pending_level;
 static int low_vbat_debounce_cnt;
+static unsigned long low_vbat_last_drop_jiffies;
 static DEFINE_SPINLOCK(low_vbat_lock);
 static void low_vbat_limit_work_fn(struct work_struct *work);
 static DECLARE_WORK(low_vbat_limit_work, low_vbat_limit_work_fn);
@@ -615,9 +620,7 @@ static void low_vbat_update_throttle(struct power_supply *psy)
 		else
 			target = 1;
 	} else {
-		if (vbat_mv >= LOW_VBAT_SOFT_RELEASE_MV)
-			target = 0;
-		else if (vbat_mv >= LOW_VBAT_HARD_RELEASE_MV)
+		if (vbat_mv >= LOW_VBAT_HARD_RELEASE_MV)
 			target = 1;
 		else
 			target = 2;
@@ -632,16 +635,34 @@ static void low_vbat_update_throttle(struct power_supply *psy)
 		low_vbat_pending_level = 0;
 		low_vbat_debounce_cnt = 0;
 		need_work = true;
+	} else if (target < cur &&
+		   time_before(jiffies, low_vbat_last_drop_jiffies +
+			       msecs_to_jiffies(LOW_VBAT_RELEASE_HOLD_MS))) {
+		/* Hold throttle after a sag so brief voltage rebound cannot unthrottle into a brownout. */
+		low_vbat_pending_level = cur;
+		low_vbat_debounce_cnt = 0;
 	} else {
+		int needed;
+
+		if (target == 2)
+			needed = LOW_VBAT_HARD_DEBOUNCE;
+		else if (target > cur)
+			needed = LOW_VBAT_SOFT_DEBOUNCE;
+		else
+			needed = LOW_VBAT_RELEASE_SAMPLES;
+
 		if (target == low_vbat_pending_level) {
 			low_vbat_debounce_cnt++;
 		} else {
 			low_vbat_pending_level = target;
 			low_vbat_debounce_cnt = 1;
 		}
-		if (low_vbat_debounce_cnt >= LOW_VBAT_DEBOUNCE_SAMPLES) {
+		if (low_vbat_debounce_cnt >= needed) {
 			low_vbat_level = target;
+			low_vbat_pending_level = target;
 			low_vbat_debounce_cnt = 0;
+			if (target > cur)
+				low_vbat_last_drop_jiffies = jiffies;
 			need_work = true;
 		}
 	}
