@@ -47,7 +47,6 @@
 /* power misc related */
 /* ============================================================ */
 #define BAT_VOLTAGE_LOW_BOUND 3400
-#define BAT_VOLTAGE_EMERGENCY_SHUTDOWN 3200
 #define BAT_VOLTAGE_HIGH_BOUND 3450
 #define LOW_TMP_BAT_VOLTAGE_LOW_BOUND 3350
 #define SHUTDOWN_TIME 40
